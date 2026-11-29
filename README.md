@@ -69,7 +69,7 @@ bcdedit /set testsigning on
 powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
 ```
 
-That package is **test-signed**, which is why the first step exists; a properly signed driver skips it. `Setup-PS3Eye.ps1` trusts the test certificate, creates the camera device, installs the capture service and tells you how to let several apps share the camera on your Windows build. `-Uninstall` reverses it. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
+That package is **test-signed**, which is why the first step exists; a properly signed driver skips it. It is not signed with a real certificate because that costs money: a kernel driver needs Microsoft attestation signing, which needs an EV code-signing certificate, and the free open-source signing services cover user-mode binaries only. `Setup-PS3Eye.ps1` trusts the test certificate, creates the camera device, installs the capture service and tells you how to let several apps share the camera on your Windows build. `-Uninstall` reverses it. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
 
 ## Compiling From Source
 

@@ -86,6 +86,11 @@ powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
 starts the capture service, reads the capture log back, and prints how to let
 several apps share the camera on that Windows build. `-Uninstall` reverses it.
 
+The package is test-signed because a real signature costs money: Microsoft
+attestation signing needs an EV code-signing certificate, and the free open-source
+signing services sign user-mode binaries only, not kernel drivers. The package
+carries the public test certificate only, never the key.
+
 Step by step, if you want to see each part:
 
 ```powershell

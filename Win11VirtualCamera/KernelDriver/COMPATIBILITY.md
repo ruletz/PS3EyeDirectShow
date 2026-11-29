@@ -266,7 +266,10 @@ desktop afterwards.
 ## Requirements
 
 - Windows 10 19044+ or Windows 11, x64.
-- Test signing (development) or an attestation-signed `.sys`/`.cat`.
+- Test signing (development) or an attestation-signed `.sys`/`.cat`. The package
+  ships test-signed because attestation signing needs a paid EV code-signing
+  certificate, and the free open-source signing services cover user-mode
+  binaries only — not a kernel driver.
 - `PS3EyeCaptureService.exe` must be running: it owns the USB device and writes
   the frames. Without it the camera enumerates and streams black.
 - The PS3 Eye must be bound to WinUSB. While the capture service runs, no other
