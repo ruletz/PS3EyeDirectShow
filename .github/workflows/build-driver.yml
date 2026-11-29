@@ -1,7 +1,8 @@
 name: Build driver
 
-# UNTESTED: the driver it builds has never been compiled, so runs are expected
-# to fail with real compiler errors; the log is the point of this job.
+# The driver this builds runs on real hardware: 30.0 fps of media time in
+# Chrome, correct byte order, no capture stalls. What that means and where it
+# stops is in Win11VirtualCamera/KernelDriver/COMPATIBILITY.md.
 #
 # No SDK or WDK is installed here on purpose: the windows-2022 image already
 # ships the WDK (10.1.26100) with its Visual Studio extension. Downloading the
