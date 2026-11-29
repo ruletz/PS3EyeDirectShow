@@ -28,8 +28,9 @@ measured; nothing here is inferred from the source.
   expects), so red landed where the client read blue. Brightness-only checks miss
   this completely: the overall channel means were 95.3 / 95.8 / 97.8. Measuring
   only the saturated pixels shows it — `R=144 G=157 B=191` (R/B 0.75). The
-  service now asks for `BGR`, and the same scene measures `R=170 G=145 B=143`
-  (R/B 1.19) and looks right to a person. No stride problems, not a black frame.
+  service now asks for `BGR`, the same scene measures `R=170 G=145 B=143`
+  (R/B 1.19), a later flatter scene measures R/B 1.09, and the picture looks
+  right to a person. No stride problems, not a black frame.
 - **Format negotiation.** Media Foundation asks for `VIDEOINFOHEADER2` and
   accepts the single `RGB24` range the driver offers; DirectShow-style
   `VIDEOINFOHEADER` requests get the same range back.
@@ -97,7 +98,8 @@ real host controller before the driver could be called done.
 | `DiagDeliverStage` / `DiagRun` | `4` (`DELIVERED`) / `6` |
 | `DiagPinCreateFail`, `DiagIntersectFail` | never written |
 | Chrome `requestVideoFrameCallback`, isolated client | 186 frames in 7.1 s = **26.1 fps** |
-| Chrome `mediaTime` gaps, 259 frames (`camjitter.html`) | mean 35.6 ms, p50 33, p95 66, max 68; **21 gaps > 40 ms**, none < 20 ms; 28.1 fps |
+| Chrome `mediaTime` gaps, 259 frames (`camjitter.html`), 33 ms poll | mean 35.6 ms, p50 33, p95 66, max 68; **21 gaps > 40 ms**, none < 20 ms; 28.1 fps |
+| Same, after the 8 ms sampling timer (signed CI build) | mean **33.32 ms**, p50 33, p95 34, max 40; **1 gap > 40 ms**; **30.0 fps** |
 | Saturated-pixel hue, before the byte-order fix | `R=144 G=157 B=191`, R/B **0.75** (blue) |
 | Saturated-pixel hue, after | `R=170 G=145 B=143`, R/B **1.19** |
 | Canvas samples 1.5 s apart | `avg 4.2 -> 14.1`, 1248 of 3072 pixels changed |
@@ -257,9 +259,11 @@ desktop afterwards.
   while the buffer only keeps the newest frame: a frame finished just after a
   tick was overwritten before the next one. An earlier note here argued that a
   faster poll could not help; the measurement says otherwise, and the delivery
-  timer is now a **sampling** timer at 8 ms (`PS3EYE_POLL_INTERVAL_MS`) while `Duration` and the
-  advertised rate stay at 1/30 s. Not yet re-measured: that needs the signed
-  rebuild, so treat 30.0 fps as the expectation and not as a result.
+  timer is now a   **sampling** timer at 8 ms (`PS3EYE_POLL_INTERVAL_MS`) while `Duration` and the
+  advertised rate stay at 1/30 s. Measured on the rebuilt signed package from
+  the same commit: mean **33.32 ms**, p50 33, p95 34, max 40, **one** gap over
+  40 ms, and **30.0 fps of media time** with no `capture stalled` line. That is
+  the 8% recovered.
 - **Tearing is possible.** The driver reads the shared frame from a DPC without
   the user-mode mutex (it cannot take one at DISPATCH_LEVEL) and relies on the
   frame counter to skip partially written frames.
