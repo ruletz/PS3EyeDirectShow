@@ -100,15 +100,20 @@ void WINAPI ServiceCtrlHandler(DWORD ctrl) {
 // opening the camera, so everything downstream can be verified on its own.
 // 0 = off, 1 = publish the pattern, 2 = publish 30 frames and then stop, which
 // exercises the stall watchdog without touching the camera or the device.
+// 3 = open the real camera and stream it, but stop reporting frames after 30,
+// which is the case the watchdog's LED-off has to cover: the camera really is
+// streaming, so the LED is lit, and the service has to put it out.
 static int SyntheticMode() {
-  wchar_t value[8];
-  DWORD length = GetEnvironmentVariableW(L"PS3EYE_SYNTHETIC", value, 8);
+  wchar_t value[16];
+  DWORD length = GetEnvironmentVariableW(L"PS3EYE_SYNTHETIC", value, 16);
   if (length == 0)
     return 0;
   if (value[0] == L'1')
     return 1;
   if (_wcsicmp(value, L"stall") == 0)
     return 2;
+  if (_wcsicmp(value, L"stallcam") == 0)
+    return 3;
   return 0;
 }
 
@@ -149,7 +154,11 @@ void CaptureLoop() {
 
   int noClientFrames = 0;
   const int synthetic = SyntheticMode();
+  const bool patternMode = (synthetic == 1 || synthetic == 2);
+  const bool cameraStall = (synthetic == 3);
+  const bool stallMode = (synthetic == 2 || cameraStall);
   UINT32 syntheticIndex = 0;
+  UINT32 framesProduced = 0;
   auto nextTick = std::chrono::steady_clock::now();
 
   auto noteFrame = [&]() {
@@ -172,7 +181,7 @@ void CaptureLoop() {
   auto initCamera = [&]() -> bool {
     if (cameraActive)
       return true;
-    if (synthetic) {
+    if (patternMode) {
       ServiceLog("synthetic capture: no camera opened\n");
       cameraActive = true;
       armStallClock();
@@ -185,8 +194,13 @@ void CaptureLoop() {
     }
     ServiceLog("reader attached, %d device(s) found\n", (int)devices.size());
     camera = devices[0];
+    // BGR, not RGB: the frame is published as RGB24, and RGB24 means B,G,R in
+    // memory (BI_RGB 24bpp), which is also what Media Foundation's
+    // MFVideoFormat_RGB24 expects. Asking the SDK for RGB put R where the
+    // client reads B, and every tone came out blue (measured on hardware: the
+    // saturated pixels averaged R=144 G=157 B=191).
     if (!camera->init(PS3EYE_WIDTH, PS3EYE_HEIGHT, PS3EYE_FPS,
-                      ps3eye::PS3EYECam::EOutputFormat::RGB)) {
+                      ps3eye::PS3EYECam::EOutputFormat::BGR)) {
       ServiceLog("camera init failed\n");
       camera.reset();
       return false;
@@ -242,7 +256,7 @@ void CaptureLoop() {
   auto stopCamera = [&]() {
     if (!cameraActive)
       return;
-    if (synthetic) {
+    if (patternMode) {
       cameraActive = false;
       g_captureActive.store(false);
       ServiceLog("synthetic capture stopped\n");
@@ -264,12 +278,12 @@ void CaptureLoop() {
       continue;
     }
 
-    if (!synthetic && (!camera || !camera->isStreaming())) {
+    if (!patternMode && (!camera || !camera->isStreaming())) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
       continue;
     }
 
-    if (synthetic) {
+    if (patternMode) {
       nextTick += std::chrono::milliseconds(1000 / PS3EYE_FPS);
       std::this_thread::sleep_until(nextTick);
       FillSyntheticFrame(frameBuffer.data(), syntheticIndex++);
@@ -278,7 +292,8 @@ void CaptureLoop() {
     }
     // In stall-simulation mode the loop keeps running but no longer reports
     // frames, so the watchdog sees the same silence a dead camera produces.
-    if (!(synthetic == 2 && syntheticIndex > 30))
+    ++framesProduced;
+    if (!(stallMode && framesProduced > 30))
       noteFrame();
     framesThisSecond++;
 

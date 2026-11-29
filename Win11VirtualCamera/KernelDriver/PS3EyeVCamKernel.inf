@@ -67,6 +67,13 @@ AddReg=PS3Eye.Interface.AddReg
 [PS3Eye.Interface.AddReg]
 HKR,,FriendlyName,,%DeviceDesc%
 HKR,,Description,,%DeviceDesc%
+; Without CLSID the DirectShow device moniker cannot BindToObject: the capture
+; interface is listed but every DirectShow client fails with "Unable to
+; BindToObject for PS3 Eye Camera". CLSID_Proxy (ksproxy.ax) is what every
+; capture interface on a stock machine carries, and is what makes the device
+; usable from DirectShow. Media Foundation never looks at this value, which is
+; why the camera worked in a browser while DirectShow could not see it.
+HKR,,CLSID,,%KSProxyClass%
 
 [Strings]
 ProviderName="PS3 Eye"
@@ -76,3 +83,4 @@ ServiceDesc="PS3 Eye Virtual Camera Driver"
 PS3EyeInterfaceRef="{7C1F0A53-9B2D-4E77-A3C8-51D9E0B4A6F1}"
 KSCATEGORY_VIDEO_CAMERA="{E5323777-F976-4F5B-9B55-B94699C46E44}"
 KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSProxyClass="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

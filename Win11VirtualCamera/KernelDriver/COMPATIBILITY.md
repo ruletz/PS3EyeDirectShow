@@ -21,12 +21,47 @@ measured; nothing here is inferred from the source.
   *PS3 Eye Camera* under `KSCATEGORY_VIDEO_CAMERA`. Chrome lists it as
   `PS3 Eye Camera` and `getUserMedia({video: {width: 640, height: 480}})`
   succeeds with `track.getSettings()` reporting 640x480 at 30 fps.
-- **Pixel data.** The rendered image is a correct, correctly-coloured frame —
-  no stride, BGR/RGB or byte-order problems, and not a black frame
-  (`pixels avg ≈ 95` on the test page).
+- **Pixel data: the byte order was wrong and is now fixed.** The first hardware
+  build looked *blue* — skin and every warm tone came out cold. The service asked
+  the SDK for `EOutputFormat::RGB` while the frame is published as `RGB24`, and
+  `RGB24` means B,G,R in memory (BI_RGB 24bpp, and what `MFVideoFormat_RGB24`
+  expects), so red landed where the client read blue. Brightness-only checks miss
+  this completely: the overall channel means were 95.3 / 95.8 / 97.8. Measuring
+  only the saturated pixels shows it — `R=144 G=157 B=191` (R/B 0.75). The
+  service now asks for `BGR`, and the same scene measures `R=170 G=145 B=143`
+  (R/B 1.19) and looks right to a person. No stride problems, not a black frame.
 - **Format negotiation.** Media Foundation asks for `VIDEOINFOHEADER2` and
   accepts the single `RGB24` range the driver offers; DirectShow-style
   `VIDEOINFOHEADER` requests get the same range back.
+- **DirectShow.** With only the two category interfaces and no `CLSID` on the
+  device interface, Media Foundation worked but every DirectShow client failed
+  with `Unable to BindToObject for PS3 Eye Camera` before it even opened the
+  driver (`DiagOpen` unchanged). The interface key carried `FilterData` and the
+  friendly name but no `CLSID`, while every capture interface on a stock machine
+  carries `CLSID={17CCA71B-ECD7-11D0-B908-00A0C9223196}` (`CLSID_Proxy`,
+  `ksproxy.ax`). Adding it (`PS3EyeVCamKernel.inf`, `PS3Eye.Interface.AddReg`)
+  gets the moniker to bind and the pin to run: `DiagOpen`/`DiagRun` move and the
+  service logs 61 frames in 2 s while the client is open.
+- **The ffmpeg 8.1 crash is Microsoft's, not this driver's.** ffmpeg dies with
+  `0xC0000094`, and the Application Error event names the module: `kswdmcap.ax`
+  10.0.19041.1, fault offset `0x1e01`, the same fault bucket on every attempt.
+  That offset is `idiv eax,dword ptr [rbx+88h]`, and the divisor it reads is
+  tested for zero three instructions earlier (`0x1dea`) — but the branch taken
+  when it *is* zero (`je 0x1dfd`) lands on `0x1dfd`, which falls straight into
+  that same `idiv`. So a zero field there is an unguarded divide inside the WDM
+  capture filter, whatever put the zero there. Our side is demonstrably working
+  when it faults: `-list_options` prints the negotiated range
+  (`bgr24  min s=640x480 fps=30  max s=640x480 fps=30`) and only then crashes on
+  the way out, and a real capture logs frames delivered before the same crash.
+  All three invocation styles — size+fps, size only, and no constraints at all —
+  fault at that one offset, so there is no negotiation of ours that avoids it.
+  What is still open is whether the zeroed field is fed from the range we
+  publish, which can only be settled by publishing a different range (a
+  `VIDEOINFOHEADER`-only range, or a rate list) and re-running; that needs the
+  CI build, not a local one.
+- **VLC is still unaccounted for.** It opens the filter (5 device opens in
+  `DiagOpen`) but never creates a pin, unlike ffmpeg, which creates one and
+  runs. Untraced — it needs a debugger rather than a guess.
 - **Streaming state machine.** Pin create → `SetDataFormat` → `KSSTATE_RUN`
   reaches `VcamDeliverFrame` with a valid buffer: the buffer size matches
   `FrameExtent`, and frames are delivered when the frame counter moves.
@@ -43,6 +78,55 @@ measured; nothing here is inferred from the source.
   `DiagDeliverStage` returned to `DELIVERED`, and the page resumed painting at
   30 fps without the driver being reloaded or the device touched.
 
+## Real hardware
+
+The VM ceiling is an emulation artefact, so the rate had to be measured on a
+real host controller before the driver could be called done.
+
+| Component | Value |
+|---|---|
+| Host | Windows 10 Pro 19045 (x64), legacy BIOS, Secure Boot off, test signing on |
+| Driver | `PS3EyeVCamKernel.sys` from the `driver-build` CI artifact, test-signed |
+| Frame source | `PS3EyeCaptureService.exe` built from the same commit, LocalSystem |
+| Camera | PS3 Eye, USB `1415:2000`, `MI_00` on WinUSB, plugged in directly |
+| Clients | Chrome, a `getUserMedia` page that selects the camera by label, and ffmpeg for the DirectShow enumeration |
+
+| Measurement | Value |
+|---|---|
+| `capture: N frames in 2s` (service log) | **61**, repeated ~480 times over the run |
+| `DiagDeliverStage` / `DiagRun` | `4` (`DELIVERED`) / `6` |
+| `DiagPinCreateFail`, `DiagIntersectFail` | never written |
+| Chrome `requestVideoFrameCallback`, isolated client | 186 frames in 7.1 s = **26.1 fps** |
+| Chrome `mediaTime` gaps, 259 frames (`camjitter.html`) | mean 35.6 ms, p50 33, p95 66, max 68; **21 gaps > 40 ms**, none < 20 ms; 28.1 fps |
+| Saturated-pixel hue, before the byte-order fix | `R=144 G=157 B=191`, R/B **0.75** (blue) |
+| Saturated-pixel hue, after | `R=170 G=145 B=143`, R/B **1.19** |
+| Canvas samples 1.5 s apart | `avg 4.2 -> 14.1`, 1248 of 3072 pixels changed |
+| `capture stalled` lines in the whole run | **0** |
+| `sc stop` afterwards, camera registers | `0xe0=0x09 0x23=0x20`, LED off |
+
+61 frames per 2 s window is 30.5 fps and it held for the length of the session
+(~9600 frames), against 18-25 fps in the VM — the service is receiving and
+publishing at full rate.
+
+The **client** gets less than that, and the earlier reading of 26.1 fps was not
+the browser's fault as first written here. The gap distribution over 259 frames
+settles it: gaps are either one interval (33 ms) or exactly two (66 ms), nothing
+in between and nothing short, and 21 of them are doubles. Frames were being
+*dropped*, not presented late, and the cause is the delivery path: the shared
+buffer holds only the newest frame, so a driver that looks once per frame
+interval misses every frame the writer finishes just after a tick. The tick is
+now an 8 ms sampling timer (see *Limits*), which is what the rate depends on —
+not how the browser composites.
+
+**Two clients at once did not work through Chrome on this host.** The first
+instance streamed; the second got `NotReadableError: Device in use`. The driver
+was not the one refusing it: `DiagOpen` went 11 -> 15 and `DiagPinCreate`
+4 -> 6 across that attempt with `DiagPinCreateFail` still unset, so the second
+open reached the driver and got a pin slot. The refusal is above the driver,
+most likely Media Foundation frame-server exclusivity on this Windows 10 build
+(it frame-shares Windows 11 camera devices more readily). Not isolated yet, so
+treat multi-client as unproven on hardware rather than as a driver limit.
+
 ## Verifying without a working USB stream
 
 The path downstream of USB can be checked on its own, which is worth having
@@ -58,6 +142,11 @@ driver reported a delivered frame, and Chrome's test page painted
 `OK 640x480 fps=30 painted=100 secs=4.0`, `pixels avg=166.3` with a visibly
 moving pattern. That isolates a frame-rate problem to the USB side, because the
 same build delivers 30 fps when the source is not the camera.
+
+Two other values of `PS3EYE_SYNTHETIC` drive the stall path. `stall` publishes
+30 frames and then goes silent without touching the camera. `stallcam` opens the
+real camera, streams it, and stops reporting frames after 30 — the camera really
+is streaming (LED lit), which is the state `stop()` has to leave behind cleanly.
 
 ## When the stream dies
 
@@ -90,6 +179,58 @@ process instead:
 - Verified in the VM with the synthetic source in `stall` mode (30 frames, then
   silence): the log line above, service `Stopped`, then `Running` with a new PID
   and a fresh `start: shared memory created` 5 s later.
+- Verified in the VM with the real camera in `stallcam` mode: the camera streamed
+  at ~20 fps, the log showed
+  `capture stalled 11 s after 30 frames (kernelReader=1)`, the process exited, and
+  the device read back `0xe0=0x09 0x23=0x20` — stream stopped, LED off. Left
+  alone, the firmware would still have been streaming at that point. A graceful
+  `sc stop` of a streaming camera leaves the same registers, so the two paths to
+  `PS3EYECam::stop()` agree on real hardware.
+
+## Installing on real hardware
+
+Test signing costs two reboots — one on, one off — and nothing here reboots the
+machine for you: `Install-PS3EyeDriver.ps1` prints the `bcdedit` line and stops
+when test signing is off.
+
+```powershell
+# 1. safety net, before anything is installed
+Checkpoint-Computer -Description "before PS3Eye driver" -RestorePointType MODIFY_SETTINGS
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name CrashDumpEnabled -Value 3
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' -Name AutoReboot -Value 1
+
+# 2. test signing on, then reboot; afterwards this must read "testsigning Yes"
+bcdedit /set testsigning on
+
+# 3. trust the test certificate
+certutil -addstore Root PS3EyeTest.cer
+certutil -addstore TrustedPublisher PS3EyeTest.cer
+
+# 4. install, then keep the service auto-starting
+powershell -ExecutionPolicy Bypass -File .\Install-PS3EyeDriver.ps1
+sc.exe config PS3EyeCaptureService start= auto
+sc.exe start PS3EyeCaptureService
+
+# 5. verify
+Get-Content C:\ProgramData\PS3Eye\capture.log -Tail 20
+```
+
+The log should show `start: shared memory created`, `reader attached, 1
+device(s) found`, `camera started (init ok)` and then `capture: 60 frames in 2s`
+repeating. `synthetic capture: no camera opened` means `PS3EYE_SYNTHETIC` is
+still set and you are looking at the test pattern, not the camera.
+
+A bugcheck cannot turn this into a boot loop: the crash-capable paths only run
+while an application has the camera open, nothing opens it at boot, and the
+load path is `KsInitializeDriver`. The realistic worst case is a camera app that
+bugchecks and a machine that reboots to a working desktop. If that happens, read
+`C:\Windows\Minidump` before reopening the camera, then roll back.
+
+Undo everything with `Install-PS3EyeDriver.ps1 -Uninstall`,
+`PS3EyeCaptureService.exe --uninstall`, `certutil -delstore Root PS3EyeTest`,
+`certutil -delstore TrustedPublisher PS3EyeTest` and
+`bcdedit /set testsigning off`, then reboot — "Test Mode" must be gone from the
+desktop afterwards.
 
 ## Requirements
 
@@ -107,11 +248,25 @@ process instead:
   `VcamDeliverFrame`), no other resolutions.
 - **No camera controls.** Gain, exposure, white balance and the LED are not
   exposed as KS properties; the service sets autogain/AWB itself.
+- **Frame pacing was losing 8% of the stream; the poll interval is the lever.**
+  Measured twice on the real host (259 gaps of `mediaTime`, `camjitter.html`):
+  mean 35.6 ms, p50 33, p95 66, max 68, **21 gaps over 40 ms**, none under 20 ms,
+  28.1 fps of media time, while the service logged 61 frames per 2 s. Every long
+  gap is exactly two intervals, so frames were lost rather than delayed. The
+  cause is that the driver sampled the shared buffer once per frame interval,
+  while the buffer only keeps the newest frame: a frame finished just after a
+  tick was overwritten before the next one. An earlier note here argued that a
+  faster poll could not help; the measurement says otherwise, and the delivery
+  timer is now a **sampling** timer at 8 ms (`PS3EYE_POLL_INTERVAL_MS`) while `Duration` and the
+  advertised rate stay at 1/30 s. Not yet re-measured: that needs the signed
+  rebuild, so treat 30.0 fps as the expectation and not as a result.
 - **Tearing is possible.** The driver reads the shared frame from a DPC without
   the user-mode mutex (it cannot take one at DISPATCH_LEVEL) and relies on the
   frame counter to skip partially written frames.
 - **Two apps can see different frames** of the same 30 fps stream, but each pin
-  tracks its own frame number, so no client starves another. Up to 8 pins.
+  tracks its own frame number, so no client starves another. Up to 8 pins at the
+  driver level; the second client was refused above the driver on the one real
+  Windows 10 host it was tried on (see *Real hardware*).
 
 ## Isochronous bandwidth is the real bottleneck
 
