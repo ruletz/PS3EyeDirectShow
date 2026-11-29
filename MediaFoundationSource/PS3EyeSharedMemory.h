@@ -17,19 +17,37 @@ constexpr UINT32 PS3EYE_BYTES_PER_PIXEL = 3; // RGB24
 constexpr UINT32 PS3EYE_FRAME_SIZE =
     PS3EYE_WIDTH * PS3EYE_HEIGHT * PS3EYE_BYTES_PER_PIXEL;
 
-// Shared memory names
-constexpr wchar_t PS3EYE_SHARED_MEMORY_NAME[] = L"PS3EyeSharedFrame";
-constexpr wchar_t PS3EYE_MUTEX_NAME[] = L"PS3EyeFrameMutex";
-constexpr wchar_t PS3EYE_EVENT_NAME[] = L"PS3EyeNewFrameEvent";
+// Shared memory names. The capture service runs in session 0, so an unprefixed
+// name lands in the global namespace and the app's own session cannot see it;
+// the Global\ prefix makes the same object resolvable from either side. The
+// kernel minidriver opens "\\BaseNamedObjects\\PS3EyeSharedFrame", which is
+// that same object.
+constexpr wchar_t PS3EYE_SHARED_MEMORY_NAME[] = L"Global\\PS3EyeSharedFrame";
+constexpr wchar_t PS3EYE_MUTEX_NAME[] = L"Global\\PS3EyeFrameMutex";
+constexpr wchar_t PS3EYE_EVENT_NAME[] = L"Global\\PS3EyeNewFrameEvent";
 constexpr wchar_t PS3EYE_CLIENT_EVENT_NAME[] =
-    L"PS3EyeClientEvent"; // Signals server when clients connect/disconnect
-constexpr wchar_t PS3EYE_CLIENT_SEMAPHORE_NAME[] =
-    L"PS3EyeClientCount"; // Semaphore count = active clients
+    L"Global\\PS3EyeClientEvent"; // Signals server when clients connect/disconnect
 
 // Signalled by the kernel minidriver while it has the camera open. A kernel
 // reader cannot bump clientCount (it maps the section read-only), so the
 // service learns about it through this event instead.
-constexpr wchar_t PS3EYE_KERNEL_READER_EVENT_NAME[] = L"PS3EyeKernelReader";
+constexpr wchar_t PS3EYE_KERNEL_READER_EVENT_NAME[] =
+    L"Global\\PS3EyeKernelReader";
+
+// Objects created by the LocalSystem service inherit a DACL that only SYSTEM and
+// Administrators may open, which locks ordinary video apps out of the camera.
+// Built-in users therefore get exactly the rights a client needs, spelled out
+// per object type: generic read/write in an ACE is mapped by the object manager
+// and does not yield FILE_MAP_WRITE on a section, so the numbers are explicit.
+//   section: query 0x1 | map write 0x2 | map read 0x4 | synchronize 0x100000
+//   event:   modify state 0x2 | synchronize 0x100000
+//   mutex:   modify state 0x1 | synchronize 0x100000
+constexpr wchar_t PS3EYE_SECTION_SDDL[] =
+    L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100007;;;BU)";
+constexpr wchar_t PS3EYE_EVENT_SDDL[] =
+    L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100002;;;BU)";
+constexpr wchar_t PS3EYE_MUTEX_SDDL[] =
+    L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100001;;;BU)";
 
 // Header at the start of shared memory
 #pragma pack(push, 1)
@@ -116,7 +134,9 @@ public:
   // Check if connected
   bool IsConnected() const { return m_sharedMemory != nullptr; }
 
-  // Wait for new frame (returns false on timeout or error)
+  // Wait until a frame newer than the last one read is available. Each client
+  // owns its own last-frame marker, so several readers can wait at once without
+  // taking frames from each other.
   bool WaitForFrame(DWORD timeoutMs = 100);
 
   // Read current frame (copies to provided buffer)

@@ -3,6 +3,40 @@
 
 #include "PS3EyeSharedMemory.h"
 #include <memoryapi.h>
+#include <sddl.h>
+
+namespace {
+
+// Builds the DACL for one object type so a video app running as an ordinary
+// user can open the camera's objects. When the SDDL cannot be parsed the default
+// DACL is used: the object then still works for administrator apps and the
+// kernel driver, which is better than refusing to serve frames at all.
+class ObjectSecurity {
+public:
+  explicit ObjectSecurity(const wchar_t *sddl) : descriptor_(nullptr), attributes_{} {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, SDDL_REVISION_1, &descriptor_, nullptr);
+    attributes_.nLength = sizeof(attributes_);
+    attributes_.lpSecurityDescriptor = descriptor_;
+    attributes_.bInheritHandle = FALSE;
+  }
+
+  ~ObjectSecurity() {
+    if (descriptor_)
+      LocalFree(descriptor_);
+  }
+
+  ObjectSecurity(const ObjectSecurity &) = delete;
+  ObjectSecurity &operator=(const ObjectSecurity &) = delete;
+
+  SECURITY_ATTRIBUTES *get() { return descriptor_ ? &attributes_ : nullptr; }
+
+private:
+  PSECURITY_DESCRIPTOR descriptor_;
+  SECURITY_ATTRIBUTES attributes_;
+};
+
+} // namespace
 
 //------------------------------------------------------------------------------
 // PS3EyeSharedMemoryServer Implementation
@@ -16,14 +50,19 @@ PS3EyeSharedMemoryServer::PS3EyeSharedMemoryServer()
 PS3EyeSharedMemoryServer::~PS3EyeSharedMemoryServer() { Close(); }
 
 bool PS3EyeSharedMemoryServer::Create() {
+  ObjectSecurity sectionSecurity(PS3EYE_SECTION_SDDL);
+  ObjectSecurity eventSecurity(PS3EYE_EVENT_SDDL);
+  ObjectSecurity mutexSecurity(PS3EYE_MUTEX_SDDL);
+
   // Create mutex for synchronization
-  m_mutex = CreateMutexW(nullptr, FALSE, PS3EYE_MUTEX_NAME);
+  m_mutex = CreateMutexW(mutexSecurity.get(), FALSE, PS3EYE_MUTEX_NAME);
   if (!m_mutex) {
     return false;
   }
 
   // Create event for signaling new frames (auto-reset)
-  m_newFrameEvent = CreateEventW(nullptr, FALSE, FALSE, PS3EYE_EVENT_NAME);
+  m_newFrameEvent =
+      CreateEventW(eventSecurity.get(), FALSE, FALSE, PS3EYE_EVENT_NAME);
   if (!m_newFrameEvent) {
     CloseHandle(m_mutex);
     m_mutex = nullptr;
@@ -31,7 +70,8 @@ bool PS3EyeSharedMemoryServer::Create() {
   }
 
   // Create event for client connect/disconnect notifications (auto-reset)
-  m_clientEvent = CreateEventW(nullptr, FALSE, FALSE, PS3EYE_CLIENT_EVENT_NAME);
+  m_clientEvent = CreateEventW(eventSecurity.get(), FALSE, FALSE,
+                               PS3EYE_CLIENT_EVENT_NAME);
   if (!m_clientEvent) {
     CloseHandle(m_newFrameEvent);
     CloseHandle(m_mutex);
@@ -41,9 +81,9 @@ bool PS3EyeSharedMemoryServer::Create() {
   }
 
   // Create file mapping for shared memory
-  m_fileMapping =
-      CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
-                         PS3EYE_SHARED_MEMORY_SIZE, PS3EYE_SHARED_MEMORY_NAME);
+  m_fileMapping = CreateFileMappingW(
+      INVALID_HANDLE_VALUE, sectionSecurity.get(), PAGE_READWRITE, 0,
+      PS3EYE_SHARED_MEMORY_SIZE, PS3EYE_SHARED_MEMORY_NAME);
 
   if (!m_fileMapping) {
     CloseHandle(m_clientEvent);
@@ -73,8 +113,8 @@ bool PS3EyeSharedMemoryServer::Create() {
 
   // Manual-reset so the service can query the current state at any time; the
   // kernel driver resets it when the last app closes the camera.
-  m_kernelReaderEvent =
-      CreateEventW(nullptr, TRUE, FALSE, PS3EYE_KERNEL_READER_EVENT_NAME);
+  m_kernelReaderEvent = CreateEventW(eventSecurity.get(), TRUE, FALSE,
+                                     PS3EYE_KERNEL_READER_EVENT_NAME);
   if (!m_kernelReaderEvent) {
     UnmapViewOfFile(m_sharedMemory);
     CloseHandle(m_fileMapping);
@@ -175,9 +215,11 @@ bool PS3EyeSharedMemoryServer::WaitForClients(DWORD timeoutMs) {
   if (m_kernelReaderEvent)
     handles[count++] = m_kernelReaderEvent;
 
-  DWORD result = WaitForMultipleObjects(count, handles, FALSE, timeoutMs);
-  if (result < WAIT_OBJECT_0 + count)
-    return true;
+  WaitForMultipleObjects(count, handles, FALSE, timeoutMs);
+
+  // The event is still set from the last client's disconnect, so waking up is
+  // not the same as having a reader: confirm one exists, otherwise the camera
+  // starts and stops again for nobody, flashing its LED.
   return GetClientCount() > 0 || HasKernelReader();
 }
 
@@ -295,7 +337,9 @@ bool PS3EyeSharedMemoryClient::Connect() {
   // Increment client count (for on-demand mode)
   InterlockedIncrement(&const_cast<PS3EyeFrameHeader *>(header)->clientCount);
 
-  m_lastFrameNumber = 0;
+  // Start from the frame that is already published: the caller wants the next
+  // one, not a stale picture from before it connected.
+  m_lastFrameNumber = header->frameNumber;
   return true;
 }
 
@@ -337,13 +381,32 @@ void PS3EyeSharedMemoryClient::Disconnect() {
 }
 
 bool PS3EyeSharedMemoryClient::WaitForFrame(DWORD timeoutMs) {
-  if (!m_newFrameEvent) {
+  if (!m_sharedMemory) {
     return false;
   }
 
-  // Wait for new frame signal
-  DWORD result = WaitForSingleObject(m_newFrameEvent, timeoutMs);
-  return (result == WAIT_OBJECT_0);
+  const PS3EyeFrameHeader *header =
+      static_cast<const PS3EyeFrameHeader *>(m_sharedMemory);
+  const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+
+  // The frame event is shared by every reader, so one signal releases only one
+  // of them; waiting on it alone starves the others down to a fraction of the
+  // frame rate. Treat it as a hint and confirm with this client's own frame
+  // marker, which is what actually decides whether there is work to do.
+  for (;;) {
+    if (header->frameNumber != m_lastFrameNumber)
+      return true;
+
+    const ULONGLONG now = GetTickCount64();
+    if (now >= deadline)
+      return false;
+
+    const DWORD slice = (DWORD)(deadline - now < 4 ? deadline - now : 4);
+    if (m_newFrameEvent)
+      WaitForSingleObject(m_newFrameEvent, slice);
+    else
+      Sleep(slice);
+  }
 }
 
 bool PS3EyeSharedMemoryClient::ReadFrame(uint8_t *destBuffer, UINT32 destSize,

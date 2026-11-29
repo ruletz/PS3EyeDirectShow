@@ -70,6 +70,16 @@ measured; nothing here is inferred from the source.
   kernel client therefore needs the `PS3EyeKernelReader` event (the driver sets
   it on pin create and on every RUN), and it works: the service logs
   `kernelReader=1` while the app is open.
+- **Several apps at once.** The section, mutex and events were created by the
+  session 0 service without a `Global\` prefix, so an app in a user session
+  could not see them at all, and the default DACL locked out anyone who was not
+  an administrator. The one frame event also released only a single waiting
+  reader per frame, so a second client starved. The objects are now in the
+  global namespace with an explicit per-object DACL for built-in users, and each
+  reader tracks its own frame marker instead of competing for the event.
+  Measured on real hardware with two readers at once: 29.1 fps each (29.2 fps
+  alone), service steady at 30 fps, and a limited non-administrator token
+  connects too. The camera stops as soon as the last reader leaves.
 - **Service restart.** The driver used to keep the section view and the reader
   event from the previous service instance, which made a restarted service
   deliver a frame number that never advanced. It now drops both on the first

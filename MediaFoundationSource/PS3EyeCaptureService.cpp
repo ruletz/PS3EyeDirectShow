@@ -366,9 +366,14 @@ bool InstallService() {
   wchar_t binaryPath[MAX_PATH + 2];
   swprintf_s(binaryPath, L"\"%s\"", path);
 
-  SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
-  if (!scm)
+  SC_HANDLE scm = OpenSCManagerW(
+      nullptr, nullptr, SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);
+  if (!scm) {
+    wprintf(L"Cannot open the service manager (error %lu). Run as "
+            L"Administrator.\n",
+            GetLastError());
     return false;
+  }
 
   SC_HANDLE svc = CreateServiceW(scm, SERVICE_NAME, L"PS3 Eye Capture Service",
                                  SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
@@ -377,8 +382,45 @@ bool InstallService() {
                                  nullptr);
 
   if (!svc) {
-    CloseServiceHandle(scm);
-    return false;
+    const DWORD error = GetLastError();
+    if (error != ERROR_SERVICE_EXISTS) {
+      wprintf(L"Failed to create the service (error %lu). Run as Administrator.\n",
+              error);
+      CloseServiceHandle(scm);
+      return false;
+    }
+
+    // Already installed: a second --install is how an upgrade is applied, so
+    // point the existing service at this binary and restart it. Without the
+    // restart the old build keeps serving frames from its remembered path.
+    wprintf(L"Service already installed; updating it to %s.\n", path);
+    svc = OpenServiceW(scm, SERVICE_NAME, SERVICE_ALL_ACCESS);
+    if (!svc) {
+      wprintf(L"Failed to open the installed service (error %lu).\n",
+              GetLastError());
+      CloseServiceHandle(scm);
+      return false;
+    }
+
+    SERVICE_STATUS status = {};
+    if (ControlService(svc, SERVICE_CONTROL_STOP, &status)) {
+      for (int i = 0; i < 50; ++i) {
+        if (!QueryServiceStatus(svc, &status) ||
+            status.dwCurrentState == SERVICE_STOPPED)
+          break;
+        Sleep(100);
+      }
+    }
+
+    if (!ChangeServiceConfigW(svc, SERVICE_NO_CHANGE, SERVICE_AUTO_START,
+                              SERVICE_NO_CHANGE, binaryPath, nullptr, nullptr,
+                              nullptr, nullptr, nullptr, L"PS3 Eye Capture Service")) {
+      wprintf(L"Failed to update the service path (error %lu).\n",
+              GetLastError());
+      CloseServiceHandle(svc);
+      CloseServiceHandle(scm);
+      return false;
+    }
   }
 
   // Recovery actions: the stall watchdog ends the process on purpose, and this is
@@ -396,12 +438,17 @@ bool InstallService() {
   failureActions.lpsaActions = actions;
   ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &failureActions);
 
-  // Start immediately
-  StartServiceW(svc, 0, nullptr);
+  // Start immediately. Upgrading a running service stopped it above, so this is
+  // also what brings the new binary online.
+  bool started = StartServiceW(svc, 0, nullptr) != FALSE;
+  const DWORD startError = started ? 0 : GetLastError();
+  if (!started && startError != ERROR_SERVICE_ALREADY_RUNNING) {
+    wprintf(L"Service registered but did not start (error %lu).\n", startError);
+  }
 
   CloseServiceHandle(svc);
   CloseServiceHandle(scm);
-  return true;
+  return started || startError == ERROR_SERVICE_ALREADY_RUNNING;
 }
 
 bool UninstallService() {
@@ -432,7 +479,6 @@ int wmain(int argc, wchar_t *argv[]) {
         wprintf(L"Service installed and started.\n");
         return 0;
       } else {
-        wprintf(L"Failed to install. Run as Administrator.\n");
         return 1;
       }
     }
