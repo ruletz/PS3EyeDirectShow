@@ -229,7 +229,11 @@ function Install-Driver {
 
     Write-Step ("Staging driver package: {0}" -f (Split-Path -Leaf $inf))
     & pnputil.exe /add-driver "$inf" /install | ForEach-Object { Write-Step $_ }
-    if ($LASTEXITCODE -ne 0) {
+    # 259 is ERROR_NO_MORE_ITEMS: the package is already staged and up to date,
+    # which is what an upgrade or a second run looks like.
+    if ($LASTEXITCODE -eq 259) {
+        Write-Step 'The driver package is already staged and up to date.'
+    } elseif ($LASTEXITCODE -ne 0) {
         Write-Step ("pnputil failed with exit code {0}." -f $LASTEXITCODE) 'WARN'
     }
 

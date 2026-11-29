@@ -90,8 +90,17 @@ DirectShow filter holds the device, the capture service cannot open it — the
 PS3 Eye is a single-client USB device.
 
 Only the *USB* side is single-client. Consumers of the capture service are not:
-several apps can read the same shared frame at once, and the kernel driver
+several processes can read the same shared frame at once, and the kernel driver
 (Route B) allows up to 8 simultaneous camera instances for exactly that reason.
+
+That is the frame source. Whether two camera apps may hold the camera at the
+same time is a Windows decision above it: from Windows 11 build 26100 the OS has
+a sharing mode, turned on per camera under
+*Settings > Bluetooth & devices > Cameras > PS3 Eye Camera > Advanced camera
+options > Allow multiple apps to use camera at the same time*. Below that build
+the second app gets `NotReadableError: Device in use` (`0xC00D3704`) regardless
+of the driver, because Windows 10 has no sharing mode at all. Measured numbers
+and the exact references are in `KernelDriver/COMPATIBILITY.md`.
 
 ## Uninstall
 

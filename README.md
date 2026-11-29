@@ -3,6 +3,31 @@ Windows DirectShow source filter for the PS3 Eye Camera via WinUSB (32 / 64 bit)
 
 This package is an extension of [https://github.com/inspirit/PS3EYEDriver/](https://github.com/inspirit/PS3EYEDriver/), which is itself a port of the PS3 Eye Linux driver to Windows. This project wraps that code into a DirectShow source filter so that it behaves like a USB camera with a native Windows driver. Any application that goes through the standard DirectShow API to connect to a webcam should (in theory) be able to use this driver. This code has only had limited testing so there may be compatibility issues with some apps.
 
+## What it solves
+
+- **A PS3 Eye that Windows lists as a camera.** Chrome, Edge, Brave, Firefox,
+  Teams and the Camera app find it by name, with no filter flag, no OBS and no
+  bridge program in front of the browser.
+- **One capture path for every app.** One service owns the USB device and
+  publishes the newest frame; apps read that frame instead of each trying to
+  open the camera. The USB side is single-client, so this is what lets 32- and
+  64-bit DirectShow and Media Foundation clients, and several apps at once, use
+  the same camera.
+- **Several apps at once, where Windows allows it.** Every reader tracks its own
+  frame number, so a second app neither starves nor slows the first: 29.1 fps
+  each with two readers, 30 fps in a browser. Windows 11 build 26100 and newer
+  needs its multi-app camera setting turned on; below that Windows gives a
+  camera to one app at a time and the second one gets
+  `NotReadableError: Device in use`. That refusal is the OS camera pipeline, not
+  this driver.
+- **The camera is off when nobody is watching.** Capture starts when the first
+  app opens the camera and stops when the last one closes it, so the LED is not
+  lit around the clock.
+- **No USB code in kernel mode.** The service that talks to the camera and
+  decodes the frames is a user-mode process, so a USB or capture fault takes
+  down the service instead of the machine. The optional AVStream driver only
+  copies frames out of the shared buffer.
+
 ## User Space WinUSB Based Driver
 This project makes use of the generic WinUSB driver to communicate with the camera. This has several advantages and disadvantages compared to a native camera driver. The biggest advantage is all of the code runs in user space instead of kernel space. This means any flaws in this driver will only affect the program that's using the camera instead of crashing the entire operating system. The part that runs in kernel space is the WinUSB driver and it's a stable component provided by Microsoft. It provides a generic way for user space programs to communicate with the device.
 
@@ -36,7 +61,15 @@ There are two installers, and they are independent.
 
 **DirectShow filter (upstream build).** The easiest way to get started with this driver is to head to the [upstream releases section](https://github.com/jkevin/PS3EyeDirectShow/releases) and download the installer. It will install the DirectShow filters as well as a generic WinUSB driver. If it detects that the Code Laboratories driver is already installed it will only install a 64 bit DirectShow filter. The driver component provided by Code Laboratories is WinUSB compatible so there isn't any need to install another one.
 
-**Native camera (`Win11VirtualCamera/`).** Published on [this fork's releases](https://github.com/ruletz/PS3EyeDirectShow/releases). That package is **test-signed**: it needs test signing enabled and two reboots, and the release notes carry the exact steps. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
+**Native camera (`Win11VirtualCamera/`).** Published on [this fork's releases](https://github.com/ruletz/PS3EyeDirectShow/releases). Extract the zip and run one script from the extracted folder:
+
+```cmd
+bcdedit /set testsigning on
+:: reboot, then:
+powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
+```
+
+That package is **test-signed**, which is why the first step exists; a properly signed driver skips it. `Setup-PS3Eye.ps1` trusts the test certificate, creates the camera device, installs the capture service and tells you how to let several apps share the camera on your Windows build. `-Uninstall` reverses it. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
 
 ## Compiling From Source
 

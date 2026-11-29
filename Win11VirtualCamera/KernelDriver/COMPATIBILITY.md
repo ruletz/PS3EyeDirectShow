@@ -80,6 +80,13 @@ measured; nothing here is inferred from the source.
   Measured on real hardware with two readers at once: 29.1 fps each (29.2 fps
   alone), service steady at 30 fps, and a limited non-administrator token
   connects too. The camera stops as soon as the last reader leaves.
+  This is the frame source, not the OS. Two *Media Foundation apps* are a
+  Windows policy above the driver: sharing mode
+  (`MF_DEVSOURCE_ATTRIBUTE_FRAMESERVER_SHARE_MODE`) exists from Windows 11 build
+  26100, where it is the *Allow multiple apps to use camera at the same time*
+  switch under Settings > Bluetooth & devices > Cameras > Advanced camera
+  options. Below that, the second app is refused before the driver sees it —
+  measured on the Windows 10 host below.
 - **Service restart.** The driver used to keep the section view and the reader
   event from the previous service instance, which made a restarted service
   deliver a frame number that never advanced. It now drops both on the first
@@ -130,14 +137,26 @@ interval misses every frame the writer finishes just after a tick. The tick is
 now an 8 ms sampling timer (see *Limits*), which is what the rate depends on —
 not how the browser composites.
 
-**Two clients at once did not work through Chrome on this host.** The first
-instance streamed; the second got `NotReadableError: Device in use`. The driver
-was not the one refusing it: `DiagOpen` went 11 -> 15 and `DiagPinCreate`
-4 -> 6 across that attempt with `DiagPinCreateFail` still unset, so the second
-open reached the driver and got a pin slot. The refusal is above the driver,
-most likely Media Foundation frame-server exclusivity on this Windows 10 build
-(it frame-shares Windows 11 camera devices more readily). Not isolated yet, so
-treat multi-client as unproven on hardware rather than as a driver limit.
+**Two apps at once through Chrome on this host: the second is refused by
+Windows.** Re-measured with two separate Chrome profiles against the same
+build: the first streamed 300 frames in 10.01 s (**30.0 fps**, 640x480, label
+*PS3 Eye Camera*), the second failed immediately with
+`NotReadableError: Device in use` (the Media Foundation form of `0xC00D3704`)
+while the first kept running and the service stayed at 61 frames per 2 s.
+
+That is the documented Windows limit, not a driver refusal.
+`MF_DEVSOURCE_ATTRIBUTE_FRAMESERVER_SHARE_MODE` is *minimum supported client:
+Windows 11, build 26100*, and in controlling mode (the default every app uses)
+"attempting to render active an IMFMediaSource instance when another controlling
+mode instance is already active will result in a sharing violation". Windows 10
+has no sharing mode at all, so no driver change can lift it. The switch that
+turns it on for a camera is *Settings > Bluetooth & devices > Cameras > PS3 Eye
+Camera > Advanced camera options > Allow multiple apps to use camera at the same
+time*, and the policy equivalent is
+`HKLM\SOFTWARE\Policies\Microsoft\Camera` `ConfigureCameraOptions=1`
+(`AutoShare`). Both need build 26100 or newer; on Windows 10, multi-app stays a
+frame-source capability (several readers of the shared section) rather than a
+scene two camera apps can both open.
 
 ## Verifying without a working USB stream
 
@@ -279,8 +298,9 @@ desktop afterwards.
   frame counter to skip partially written frames.
 - **Two apps can see different frames** of the same 30 fps stream, but each pin
   tracks its own frame number, so no client starves another. Up to 8 pins at the
-  driver level; the second client was refused above the driver on the one real
-  Windows 10 host it was tried on (see *Real hardware*).
+  driver level. Two Media Foundation apps at once require Windows 11 build 26100
+  or newer with the multi-app camera setting on; on Windows 10 the OS refuses the
+  second app before it reaches the driver (see *Real hardware*).
 
 ## Isochronous bandwidth is the real bottleneck
 

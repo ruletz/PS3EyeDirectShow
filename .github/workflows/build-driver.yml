@@ -339,6 +339,7 @@ jobs:
             if (Test-Path $p) { Copy-Item $p $dest -Force } else { Write-Host "::warning::artifact missing: $name" }
           }
           Copy-Item 'Win11VirtualCamera\KernelDriver\Install-PS3EyeDriver.ps1' $dest -Force
+          Copy-Item 'Win11VirtualCamera\KernelDriver\Setup-PS3Eye.ps1' $dest -Force
 
           $svc = 'MediaFoundationSource\bin\x64\Release\PS3EyeCaptureService.exe'
           if (Test-Path $svc) { Copy-Item $svc $dest -Force } else { Write-Host '::warning::artifact missing: PS3EyeCaptureService.exe' }

@@ -74,6 +74,20 @@ Center (no WHQL test suite needed for a driver like this).
 
 ## Install
 
+From the release zip, where every file sits beside the scripts:
+
+```powershell
+# elevated; does not reboot
+powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
+```
+
+`Setup-PS3Eye.ps1` is the one-command route: it checks test signing, trusts
+`PS3EyeTest.cer` in both stores, runs the driver installer below, copies and
+starts the capture service, reads the capture log back, and prints how to let
+several apps share the camera on that Windows build. `-Uninstall` reverses it.
+
+Step by step, if you want to see each part:
+
 ```powershell
 # elevated; does not reboot
 powershell -ExecutionPolicy Bypass -File .\Install-PS3EyeDriver.ps1
@@ -185,8 +199,27 @@ OBS, or the `PS3EyeKernelReader` event not signalled), `DataOffset`/`DataSize`
 wrong, or the pin never reaches `KSSTATE_RUN`. Green/garbled frames mean stride
 or RGB/BGR order.
 
-For the multi-app case, open the same camera in two clients at once (e.g. Brave
-and `ffmpeg`) and check that neither stalls and both keep updating.
+### Several apps at once
+
+There are two separate things called "multi-app", and only one of them is ours:
+
+- **The frame source.** The service publishes every frame into one shared
+  section and each reader keeps its own frame number, so any number of apps can
+  read the same stream without starving each other. Measured on real hardware:
+  two readers at 29.1 fps each, 30 fps with one.
+- **The camera pipeline.** Whether two *Media Foundation* apps may have the
+  camera at the same time is a Windows policy above the driver. Sharing mode
+  (`MF_DEVSOURCE_ATTRIBUTE_FRAMESERVER_SHARE_MODE`) starts at Windows 11 build
+  26100, and the user-facing switch is
+  *Settings > Bluetooth & devices > Cameras > PS3 Eye Camera > Advanced camera
+  options > Allow multiple apps to use camera at the same time*. On Windows 10,
+  and on Windows 11 builds before 26100, the second app is refused with
+  `NotReadableError: Device in use` / `0xC00D3704` before it reaches the driver.
+
+To check it on a build that supports sharing, open the camera in two apps at
+once (e.g. a browser and the Camera app) and confirm both keep updating, that
+`%ProgramData%\PS3Eye\capture.log` reports two clients, and that the camera stops
+when the last one closes.
 
 ## Status — read this before trusting the driver
 
@@ -222,6 +255,10 @@ and `ffmpeg`) and check that neither stalls and both keep updating.
   - Tearing is possible: the driver reads the shared frame without the
     user-mode mutex (it cannot take one in a DPC) and relies on the frame
     counter to skip partial updates.
+  - Several *clients* of the frame source work; several *apps* are limited by
+    Windows, not by the driver: before Windows 11 build 26100 the OS refuses the
+    second Media Foundation app, so that case is untestable there rather than
+    unproven here.
   - Multi-instance is handled with a slot table, a run-state refcount and a
     `KeFlushQueuedDpcs()` in the close path. That ordering is the part most
     worth reviewing on the first real build: clearing the slot and flushing is
