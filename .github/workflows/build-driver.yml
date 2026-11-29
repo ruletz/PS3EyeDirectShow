@@ -333,7 +333,7 @@ jobs:
           foreach ($name in 'PS3EyeVCamKernel.sys','PS3EyeVCamKernel.cat','PS3EyeVCamKernel.inf',
                             'PS3EyeCamInterface.sys',
                             'PS3EyeVCamSource.dll','PS3EyeVCamRegistrar.exe',
-                            'PS3EyeTest.cer','PS3EyeTest.pfx') {
+                            'PS3EyeTest.cer') {
             $p = Join-Path $driverOut $name
             if (Test-Path $p) { Copy-Item $p $dest -Force } else { Write-Host "::warning::artifact missing: $name" }
           }

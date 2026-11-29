@@ -10,7 +10,7 @@ measured; nothing here is inferred from the source.
 |---|---|
 | Host | Windows 11, VirtualBox 7.1.16 and 7.2.22 (isochronous streaming needs `hypervisorlaunchtype off`) |
 | Guest | Windows 10 Enterprise LTSC 19044 (x64), test signing on |
-| Driver | `PS3EyeVCamKernel.sys` 1.0.0.147, test-signed with the repo certificate |
+| Driver | `PS3EyeVCamKernel.sys` (1.0.0.N, the CI run number; 1.0.0.147 when this table was written), test-signed with the repo certificate |
 | Frame source | `PS3EyeCaptureService.exe` (LocalSystem, session 0), PS3 Eye over WinUSB |
 | Camera | PS3 Eye, USB `1415:2000`, "USB Camera-B4.04.27.1" |
 | Clients | Chrome (`file:///…/cam.html` test page, `getUserMedia`), Media Foundation via the KS proxy |

@@ -32,7 +32,11 @@ Some examples of 64 bit DirectShow applications:
 
 ## Installing
 
-The easiest way to get started with this driver is to head to the [releases section](https://github.com/jkevin/PS3EyeDirectShow/releases) and download the installer. It will install the DirectShow filters as well as a generic WinUSB driver. If it detects that the Code Laboratories driver is already installed it will only install a 64 bit DirectShow filter. The driver component provided by Code Laboratories is WinUSB compatible so there isn't any need to install another one.
+There are two installers, and they are independent.
+
+**DirectShow filter (upstream build).** The easiest way to get started with this driver is to head to the [upstream releases section](https://github.com/jkevin/PS3EyeDirectShow/releases) and download the installer. It will install the DirectShow filters as well as a generic WinUSB driver. If it detects that the Code Laboratories driver is already installed it will only install a 64 bit DirectShow filter. The driver component provided by Code Laboratories is WinUSB compatible so there isn't any need to install another one.
+
+**Native camera (`Win11VirtualCamera/`).** Published on [this fork's releases](https://github.com/ruletz/PS3EyeDirectShow/releases). That package is **test-signed**: it needs test signing enabled and two reboots, and the release notes carry the exact steps. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
 
 ## Compiling From Source
 
