@@ -71,11 +71,12 @@ powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
 
 That package is **test-signed**, which is why the first step exists; a properly signed driver skips it. It is not signed with a real certificate because that costs money: a kernel driver needs Microsoft attestation signing, which needs an EV code-signing certificate, and the free open-source signing services cover user-mode binaries only. `Setup-PS3Eye.ps1` trusts the test certificate, creates the camera device, installs the capture service and tells you how to let several apps share the camera on your Windows build. `-Uninstall` reverses it. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
 
-**DirectShow filter, user mode (`MediaFoundationSource/`).** The route to pick when the machine has to keep test signing off — for example because an anti-cheat driver will not load while it is on. Nothing here is a kernel driver, so the package needs no signing, no `bcdedit`, no reboot and no Secure Boot change, and it works on Windows 10 as well as Windows 11. Build `MediaFoundationSource/PS3EyeVirtualFilter.vcxproj` (x64, Release) and `PS3EyeCaptureService.vcxproj`, then from an elevated prompt:
+**DirectShow filter, user mode (`MediaFoundationSource/`).** The route to pick when the machine has to keep test signing off — for example because an anti-cheat driver will not load while it is on. Nothing here is a kernel driver, so the package needs no signing, no `bcdedit`, no reboot and no Secure Boot change, and it works on Windows 10 as well as Windows 11. Build `MediaFoundationSource/PS3EyeVirtualFilter.vcxproj` (x64, Release) and `PS3EyeCaptureService.vcxproj`. Both use whichever Visual Studio is installed and put their output in `MediaFoundationSource\bin\x64\Release\`. From an elevated prompt:
 
 ```cmd
-copy PS3EyeVirtualFilter.dll "C:\Program Files\PS3 Eye\PS3EyeVirtualCam64.dll"
-copy PS3EyeCaptureService.exe libusb-1.0.dll "C:\Program Files\PS3 Eye\"
+mkdir "C:\Program Files\PS3 Eye"
+copy MediaFoundationSource\bin\x64\Release\PS3EyeVirtualCam64.dll "C:\Program Files\PS3 Eye\"
+copy MediaFoundationSource\bin\x64\Release\PS3EyeCaptureService.exe MediaFoundationSource\bin\x64\Release\libusb-1.0.dll "C:\Program Files\PS3 Eye\"
 "C:\Program Files\PS3 Eye\PS3EyeCaptureService.exe" --install
 regsvr32 /s "C:\Program Files\PS3 Eye\PS3EyeVirtualCam64.dll"
 ```
