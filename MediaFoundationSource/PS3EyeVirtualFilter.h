@@ -9,6 +9,8 @@
 #include "PS3EyeSharedMemory.h"
 #include <dshow.h>
 #include <initguid.h>
+#include <ks.h>
+#include <ksmedia.h>
 
 // Filter CLSID
 // {A1B2C3D4-1234-5678-9ABC-DEF012345678}
@@ -23,10 +25,37 @@ DEFINE_GUID(CLSID_PS3EyeVirtualCam, 0xa1b2c3d4, 0x1234, 0x5678, 0x9a, 0xbc,
 //------------------------------------------------------------------------------
 class PS3EyeVirtualCam;
 
-class PS3EyeVirtualPin : public CSourceStream {
+class PS3EyeVirtualPin : public CSourceStream, public IKsPropertySet,
+                        public IAMStreamConfig {
 public:
   PS3EyeVirtualPin(HRESULT *phr, PS3EyeVirtualCam *pParent, LPCWSTR pPinName);
   virtual ~PS3EyeVirtualPin();
+
+  // IUnknown: answer on the pin itself so IKsPropertySet - and not only the
+  // filter's own interfaces - is reachable through QueryInterface
+  STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override;
+  STDMETHODIMP_(ULONG) AddRef() override;
+  STDMETHODIMP_(ULONG) Release() override;
+  STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void **ppv) override;
+
+  // IKsPropertySet - capture applications (ffmpeg, browsers via the Media
+  // Foundation bridge, OBS) only accept a pin that reports PIN_CATEGORY_CAPTURE
+  STDMETHODIMP Get(REFGUID guidPropSet, DWORD dwPropID, LPVOID pInstanceData,
+                   DWORD cbInstanceData, LPVOID pPropData, DWORD cbPropData,
+                   DWORD *pcbReturned) override;
+  STDMETHODIMP Set(REFGUID guidPropSet, DWORD dwPropID, LPVOID pInstanceData,
+                   DWORD cbInstanceData, LPVOID pPropData,
+                   DWORD cbPropData) override;
+    STDMETHODIMP QuerySupported(REFGUID guidPropSet, DWORD dwPropID,
+                              DWORD *pTypeSupport) override;
+
+  // IAMStreamConfig - applications (and the Media Foundation bridge used by
+  // browsers) need this to enumerate and set the frame format
+  STDMETHODIMP SetFormat(AM_MEDIA_TYPE *pmt) override;
+  STDMETHODIMP GetFormat(AM_MEDIA_TYPE **ppmt) override;
+  STDMETHODIMP GetNumberOfCapabilities(int *piCount, int *piSize) override;
+  STDMETHODIMP GetStreamCaps(int iIndex, AM_MEDIA_TYPE **pmt,
+                             BYTE *pSCC) override;
 
   // CSourceStream overrides
   HRESULT GetMediaType(int iPosition, CMediaType *pmt) override;

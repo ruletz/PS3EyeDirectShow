@@ -87,9 +87,18 @@ PS3EyeVirtualCam::PS3EyeVirtualCam(LPUNKNOWN lpunk, HRESULT *phr)
   ASSERT(phr);
   CAutoLock cAutoLock(&m_cStateLock);
 
-  // Create output pin
-  m_paStreams = (CSourceStream **)new PS3EyeVirtualPin *[1];
-  m_paStreams[0] = new PS3EyeVirtualPin(phr, this, L"Video");
+  // Create output pin. CSourceStream's constructor registers the pin with
+  // CSource itself (AddPin), and its destructor removes it again, so the pin
+  // must not be pushed into m_paStreams here.
+  HRESULT hrPin = S_OK;
+  PS3EyeVirtualPin *pPin = new PS3EyeVirtualPin(&hrPin, this, L"Video");
+  if (pPin == nullptr) {
+    if (phr)
+      *phr = E_OUTOFMEMORY;
+  } else if (FAILED(hrPin)) {
+    if (phr)
+      *phr = hrPin;
+  }
 }
 
 PS3EyeVirtualCam::~PS3EyeVirtualCam() {
@@ -119,6 +128,196 @@ PS3EyeVirtualPin::PS3EyeVirtualPin(HRESULT *phr, PS3EyeVirtualCam *pParent,
       m_rtLastTime(0), m_lastFrameNumber(0) {}
 
 PS3EyeVirtualPin::~PS3EyeVirtualPin() { m_client.Disconnect(); }
+
+STDMETHODIMP PS3EyeVirtualPin::QueryInterface(REFIID riid, void **ppv) {
+  return NonDelegatingQueryInterface(riid, ppv);
+}
+
+STDMETHODIMP_(ULONG) PS3EyeVirtualPin::AddRef() {
+  return NonDelegatingAddRef();
+}
+
+STDMETHODIMP_(ULONG) PS3EyeVirtualPin::Release() {
+  return NonDelegatingRelease();
+}
+
+STDMETHODIMP PS3EyeVirtualPin::NonDelegatingQueryInterface(REFIID riid,
+                                                          void **ppv) {
+  CheckPointer(ppv, E_POINTER);
+
+  if (riid == IID_IKsPropertySet) {
+    return GetInterface((IKsPropertySet *)this, ppv);
+  }
+  if (riid == IID_IAMStreamConfig) {
+    return GetInterface((IAMStreamConfig *)this, ppv);
+  }
+
+  return CSourceStream::NonDelegatingQueryInterface(riid, ppv);
+}
+
+STDMETHODIMP PS3EyeVirtualPin::Get(REFGUID guidPropSet, DWORD dwPropID,
+                                   LPVOID pInstanceData, DWORD cbInstanceData,
+                                   LPVOID pPropData, DWORD cbPropData,
+                                   DWORD *pcbReturned) {
+  UNREFERENCED_PARAMETER(pInstanceData);
+  UNREFERENCED_PARAMETER(cbInstanceData);
+
+  if (guidPropSet != AMPROPSETID_Pin) {
+    return E_PROP_SET_UNSUPPORTED;
+  }
+  if (dwPropID != AMPROPERTY_PIN_CATEGORY) {
+    return E_PROP_ID_UNSUPPORTED;
+  }
+  if (pPropData == nullptr && pcbReturned == nullptr) {
+    return E_POINTER;
+  }
+
+  if (pcbReturned != nullptr) {
+    *pcbReturned = sizeof(GUID);
+  }
+  if (pPropData == nullptr) {
+    return S_OK;
+  }
+  if (cbPropData < sizeof(GUID)) {
+    return E_UNEXPECTED;
+  }
+
+  *(GUID *)pPropData = PIN_CATEGORY_CAPTURE;
+  return S_OK;
+}
+
+STDMETHODIMP PS3EyeVirtualPin::Set(REFGUID guidPropSet, DWORD dwPropID,
+                                   LPVOID pInstanceData, DWORD cbInstanceData,
+                                   LPVOID pPropData, DWORD cbPropData) {
+  UNREFERENCED_PARAMETER(guidPropSet);
+  UNREFERENCED_PARAMETER(dwPropID);
+  UNREFERENCED_PARAMETER(pInstanceData);
+  UNREFERENCED_PARAMETER(cbInstanceData);
+  UNREFERENCED_PARAMETER(pPropData);
+  UNREFERENCED_PARAMETER(cbPropData);
+  return E_NOTIMPL;
+}
+
+STDMETHODIMP PS3EyeVirtualPin::QuerySupported(REFGUID guidPropSet,
+                                              DWORD dwPropID,
+                                              DWORD *pTypeSupport) {
+  CheckPointer(pTypeSupport, E_POINTER);
+
+  if (guidPropSet != AMPROPSETID_Pin) {
+    return E_PROP_SET_UNSUPPORTED;
+  }
+  if (dwPropID != AMPROPERTY_PIN_CATEGORY) {
+    return E_PROP_ID_UNSUPPORTED;
+  }
+
+  *pTypeSupport = KSPROPERTY_SUPPORT_GET;
+  return S_OK;
+}
+
+//------------------------------------------------------------------------------
+// IAMStreamConfig
+//------------------------------------------------------------------------------
+
+STDMETHODIMP PS3EyeVirtualPin::SetFormat(AM_MEDIA_TYPE *pmt) {
+  CheckPointer(pmt, E_POINTER);
+
+  CAutoLock cAutoLock(m_pFilter->pStateLock());
+
+  if (IsConnected()) {
+    return VFW_E_ALREADY_CONNECTED;
+  }
+
+  CMediaType cmt(*pmt);
+  HRESULT hr = CheckMediaType(&cmt);
+  if (FAILED(hr)) {
+    return hr;
+  }
+
+  m_mt = cmt;
+  return S_OK;
+}
+
+STDMETHODIMP PS3EyeVirtualPin::GetFormat(AM_MEDIA_TYPE **ppmt) {
+  CheckPointer(ppmt, E_POINTER);
+
+  CAutoLock cAutoLock(m_pFilter->pStateLock());
+
+  if (m_mt.formattype == GUID_NULL) {
+    HRESULT hr = GetMediaType(0, &m_mt);
+    if (FAILED(hr)) {
+      return hr;
+    }
+  }
+
+  *ppmt = CreateMediaType(&m_mt);
+  return *ppmt ? S_OK : E_OUTOFMEMORY;
+}
+
+STDMETHODIMP PS3EyeVirtualPin::GetNumberOfCapabilities(int *piCount,
+                                                       int *piSize) {
+  CheckPointer(piCount, E_POINTER);
+  CheckPointer(piSize, E_POINTER);
+
+  *piCount = 1;
+  *piSize = sizeof(VIDEO_STREAM_CONFIG_CAPS);
+  return S_OK;
+}
+
+STDMETHODIMP PS3EyeVirtualPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE **ppmt,
+                                             BYTE *pSCC) {
+  CheckPointer(ppmt, E_POINTER);
+
+  if (iIndex != 0) {
+    return S_FALSE;
+  }
+
+  CMediaType cmt;
+  HRESULT hr = GetMediaType(0, &cmt);
+  if (FAILED(hr)) {
+    return hr;
+  }
+
+  *ppmt = CreateMediaType(&cmt);
+  if (*ppmt == nullptr) {
+    return E_OUTOFMEMORY;
+  }
+
+  if (pSCC != nullptr) {
+    VIDEO_STREAM_CONFIG_CAPS *pCaps = (VIDEO_STREAM_CONFIG_CAPS *)pSCC;
+    ZeroMemory(pCaps, sizeof(*pCaps));
+
+    pCaps->guid = MEDIATYPE_Video;
+    pCaps->VideoStandard = AnalogVideo_None;
+    pCaps->InputSize.cx = PS3EYE_WIDTH;
+    pCaps->InputSize.cy = PS3EYE_HEIGHT;
+    pCaps->MinCroppingSize.cx = PS3EYE_WIDTH;
+    pCaps->MinCroppingSize.cy = PS3EYE_HEIGHT;
+    pCaps->MaxCroppingSize.cx = PS3EYE_WIDTH;
+    pCaps->MaxCroppingSize.cy = PS3EYE_HEIGHT;
+    pCaps->CropGranularityX = 1;
+    pCaps->CropGranularityY = 1;
+    pCaps->CropAlignX = 1;
+    pCaps->CropAlignY = 1;
+    pCaps->MinOutputSize.cx = PS3EYE_WIDTH;
+    pCaps->MinOutputSize.cy = PS3EYE_HEIGHT;
+    pCaps->MaxOutputSize.cx = PS3EYE_WIDTH;
+    pCaps->MaxOutputSize.cy = PS3EYE_HEIGHT;
+    pCaps->OutputGranularityX = 1;
+    pCaps->OutputGranularityY = 1;
+    pCaps->StretchTapsX = 0;
+    pCaps->StretchTapsY = 0;
+    pCaps->ShrinkTapsX = 0;
+    pCaps->ShrinkTapsY = 0;
+    pCaps->MinFrameInterval = 10000000 / PS3EYE_FPS;
+    pCaps->MaxFrameInterval = 10000000 / PS3EYE_FPS;
+    pCaps->MinBitsPerSecond =
+        PS3EYE_WIDTH * PS3EYE_HEIGHT * 24 * PS3EYE_FPS;
+    pCaps->MaxBitsPerSecond =
+        PS3EYE_WIDTH * PS3EYE_HEIGHT * 24 * PS3EYE_FPS;
+  }
+
+  return S_OK;
+}
 
 HRESULT PS3EyeVirtualPin::GetMediaType(int iPosition, CMediaType *pmt) {
   CheckPointer(pmt, E_POINTER);
@@ -209,45 +408,38 @@ HRESULT PS3EyeVirtualPin::FillBuffer(IMediaSample *pSample) {
   CheckPointer(pSample, E_POINTER);
   CAutoLock cAutoLock(&m_cSharedState);
 
-  // Connect to shared memory if not connected
-  if (!m_client.IsConnected()) {
-    if (!m_client.Connect()) {
-      // No capture service running - sleep and return
-      Sleep(33); // One frame period
-      return S_OK;
-    }
-  }
-
   // Get buffer pointer
   BYTE *pData;
   HRESULT hr = pSample->GetPointer(&pData);
   if (FAILED(hr))
     return hr;
 
-  // Poll for new frame (with timeout)
+  bool gotFrame = false;
   UINT64 frameNumber = 0, timestamp = 0;
-  int attempts = 0;
-  const int maxAttempts = 10; // ~100ms max wait
 
-  while (attempts < maxAttempts) {
-    if (m_client.ReadFrame(pData, PS3EYE_FRAME_SIZE, &frameNumber,
-                           &timestamp)) {
-      // Got a new frame!
-      break;
-    }
-    // Wait a bit and try again
-    Sleep(10);
-    attempts++;
+  // Connect to shared memory if not connected
+  if (!m_client.IsConnected()) {
+    m_client.Connect();
   }
 
-  if (attempts >= maxAttempts) {
-    // Timeout - no new frame available
-    return S_OK;
+  // Wait for the next new frame (this client's own marker decides), then copy
+  if (m_client.IsConnected()) {
+    if (m_client.WaitForFrame(100)) {
+      gotFrame = m_client.ReadFrame(pData, PS3EYE_FRAME_SIZE, &frameNumber,
+                                    &timestamp);
+    }
+  }
+
+  if (!gotFrame) {
+    // No capture service or no frame yet: deliver a black frame so the graph
+    // keeps running and every sample carries a valid timestamp.
+    ZeroMemory(pData, PS3EYE_FRAME_SIZE);
+    Sleep(33); // One frame period
   }
 
   pSample->SetActualDataLength(PS3EYE_FRAME_SIZE);
 
-  // Set timestamps
+  // Set timestamps - a source pin must always stamp its samples
   REFERENCE_TIME rtStart = m_rtLastTime;
   REFERENCE_TIME rtStop = rtStart + (10000000 / PS3EYE_FPS);
   pSample->SetTime(&rtStart, &rtStop);
