@@ -57,7 +57,7 @@ Some examples of 64 bit DirectShow applications:
 
 ## Installing
 
-There are two installers, and they are independent.
+There are three installers, and they are independent.
 
 **DirectShow filter (upstream build).** The easiest way to get started with this driver is to head to the [upstream releases section](https://github.com/jkevin/PS3EyeDirectShow/releases) and download the installer. It will install the DirectShow filters as well as a generic WinUSB driver. If it detects that the Code Laboratories driver is already installed it will only install a 64 bit DirectShow filter. The driver component provided by Code Laboratories is WinUSB compatible so there isn't any need to install another one.
 
@@ -70,6 +70,17 @@ powershell -ExecutionPolicy Bypass -File .\Setup-PS3Eye.ps1
 ```
 
 That package is **test-signed**, which is why the first step exists; a properly signed driver skips it. It is not signed with a real certificate because that costs money: a kernel driver needs Microsoft attestation signing, which needs an EV code-signing certificate, and the free open-source signing services cover user-mode binaries only. `Setup-PS3Eye.ps1` trusts the test certificate, creates the camera device, installs the capture service and tells you how to let several apps share the camera on your Windows build. `-Uninstall` reverses it. It installs a root-enumerated camera device, so Windows and every browser list the PS3 Eye without any filter or flag. `Win11VirtualCamera/KernelDriver/COMPATIBILITY.md` records what was measured on real hardware before it was published.
+
+**DirectShow filter, user mode (`MediaFoundationSource/`).** The route to pick when the machine has to keep test signing off — for example because an anti-cheat driver will not load while it is on. Nothing here is a kernel driver, so the package needs no signing, no `bcdedit`, no reboot and no Secure Boot change, and it works on Windows 10 as well as Windows 11. Build `MediaFoundationSource/PS3EyeVirtualFilter.vcxproj` (x64, Release) and `PS3EyeCaptureService.vcxproj`, then from an elevated prompt:
+
+```cmd
+copy PS3EyeVirtualFilter.dll "C:\Program Files\PS3 Eye\PS3EyeVirtualCam64.dll"
+copy PS3EyeCaptureService.exe libusb-1.0.dll "C:\Program Files\PS3 Eye\"
+"C:\Program Files\PS3 Eye\PS3EyeCaptureService.exe" --install
+regsvr32 /s "C:\Program Files\PS3 Eye\PS3EyeVirtualCam64.dll"
+```
+
+The service owns the USB device and publishes the newest frame in shared memory; the filter is a thin DirectShow source that hands those frames to whichever app opens it, which is what lets several apps read the same camera. It appears to DirectShow apps as **PS3 Eye Virtual Camera**. Verified on Windows 10 with a real camera: `ffmpeg -f dshow -i "video=PS3 Eye Virtual Camera"` streams 640x480 RGB24 at about 27-30 fps, and Chrome/Brave `getUserMedia` returns the same stream at 640x480 30 fps. The camera turns off (LED dark) when the last app closes it. `PS3EyeCaptureService.exe --uninstall` plus `regsvr32 /u` reverses the install.
 
 ## Compiling From Source
 
